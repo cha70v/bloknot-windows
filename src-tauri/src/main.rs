@@ -234,7 +234,9 @@ fn window_command(app: &AppHandle, label: &str, action: &str) {
         "/new" => {
             static NEXT_WINDOW: AtomicU64 = AtomicU64::new(1);
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
+            // WebView2 completes initialization on the UI thread. Creating the
+            // window from its navigation callback or the UI thread can block it.
+            std::thread::spawn(move || {
                 let Some(server) = current_server(&handle).and_then(|url| Url::parse(&url).ok()) else {
                     return;
                 };
@@ -482,7 +484,8 @@ fn main() {
         ))
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                // The window builder owns decorations, including after an upgrade.
+                .with_state_flags(StateFlags::all() & !(StateFlags::VISIBLE | StateFlags::DECORATIONS))
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![get_server, set_server])

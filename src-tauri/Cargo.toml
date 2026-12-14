@@ -1,6 +1,6 @@
 [package]
 name = "bloknot"
-version = "1.0.11"
+version = "1.0.12"
 description = "Bloknot for Windows and macOS"
 edition = "2021"
 
@@ -20,6 +20,8 @@ ureq = { version = "2", features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-frame = "=1.1.8"
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [profile.release]
 # символы не вырезаем: «голый» исполняемый файл антивирусы чаще принимают за упакованный вирус

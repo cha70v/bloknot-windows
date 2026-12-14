@@ -283,6 +283,14 @@ fn build_window(
     let script = format!("{LINK_SCRIPT}\n{}", include_str!("titlebar.js"));
     #[cfg(not(windows))]
     let script = LINK_SCRIPT;
+    #[cfg(windows)]
+    let (start, destination) = (
+        WebviewUrl::External(Url::parse("about:blank").unwrap()),
+        match start {
+            WebviewUrl::External(url) => url,
+            _ => Url::parse(SETUP_URL).unwrap(),
+        },
+    );
     let window = WebviewWindowBuilder::new(app, label, start)
         .title("Bloknot")
         .decorations(!cfg!(windows))
@@ -295,8 +303,33 @@ fn build_window(
         .on_navigation(move |url| allow_navigation(&handle, &navigation_label, url))
         .build()?;
     #[cfg(windows)]
-    install_caption_controls(&window);
+    {
+        install_caption_controls(&window);
+        let target_window = window.clone();
+        window.with_webview(move |webview| {
+            if let Err(error) = enable_native_drag(&webview) {
+                eprintln!("Не удалось включить нативное перетаскивание: {error}");
+            }
+            // WebView2 applies the setting on the next top-level navigation.
+            if let Err(error) = target_window.navigate(destination) {
+                eprintln!("Не удалось загрузить окно Блокнота: {error}");
+            }
+        })?;
+    }
     Ok(window)
+}
+
+#[cfg(windows)]
+fn enable_native_drag(webview: &tauri::webview::PlatformWebview) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings9;
+    use windows_core::Interface;
+
+    // The controller is accessed on WebView2's UI thread via with_webview.
+    unsafe {
+        let settings: ICoreWebView2Settings9 =
+            webview.controller().CoreWebView2()?.Settings()?.cast()?;
+        settings.SetIsNonClientRegionSupportEnabled(true)
+    }
 }
 
 #[cfg(windows)]

@@ -1,6 +1,6 @@
 // Подключается оболочкой Tauri только в главном окне Windows.
 (() => {
-  if (window.top !== window) return;
+  if (window.top !== window || location.protocol === 'about:') return;
   const command = (action) => location.assign(`https://bloknot-window.invalid/${action}`);
 
   function mount() {
@@ -17,7 +17,7 @@
         padding: 0 10px; height: 100%; cursor: default; }
       button:hover, button[aria-expanded=true], :host([data-maximize-hover]) .maximize { background: var(--hover, #8882); }
       button:focus-visible { outline: 2px solid var(--accent, #2383e2); outline-offset: -2px; }
-      .drag { flex: 1; }
+      .drag { flex: 1; app-region: drag; }
       .window { width: 46px; padding: 0; flex: none; display: grid; place-items: center; }
       .close:hover { background: #c42b1c; color: white; }
       svg { width: 12px; height: 12px; fill: none; stroke: currentColor; }

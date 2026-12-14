@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -188,11 +190,11 @@ fn open_setup(app: &AppHandle) {
 }
 
 /// Окно показывает только сам Блокнот и локальные страницы; остальное открывается в браузере.
-fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
+fn allow_navigation(app: &AppHandle, _label: &str, url: &Url) -> bool {
     #[cfg(windows)]
-    if url.host_str() == Some("bloknot-window-theme.invalid") {
+    if url.host_str() == Some("bloknot-window.invalid") {
         if url.scheme() == "https" {
-            sync_window_theme(app, url.path());
+            window_command(app, _label, url.path());
         }
         return false;
     }
@@ -217,49 +219,71 @@ fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
 }
 
 #[cfg(windows)]
-fn sync_window_theme(app: &AppHandle, path: &str) {
-    use std::ffi::c_void;
-
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: *mut c_void,
-            attribute: u32,
-            value: *const c_void,
-            size: u32,
-        ) -> i32;
+fn report_maximized(window: &tauri::WebviewWindow) {
+    if let Ok(maximized) = window.is_maximized() {
+        let _ = window.eval(format!(
+            "window.dispatchEvent(new CustomEvent('tetrad:window-maximized', {{detail: {maximized}}}))"
+        ));
     }
+}
 
-    fn color_ref(hex: &str) -> Option<u32> {
-        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
+#[cfg(windows)]
+fn window_command(app: &AppHandle, label: &str, action: &str) {
+    let Some(window) = app.get_webview_window(label) else { return };
+    match action {
+        "/new" => {
+            static NEXT_WINDOW: AtomicU64 = AtomicU64::new(1);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let Some(server) = current_server(&handle).and_then(|url| Url::parse(&url).ok()) else {
+                    return;
+                };
+                let url = window.url().ok().filter(|url| url.origin() == server.origin()).unwrap_or(server);
+                let label = format!("notebook-{}", NEXT_WINDOW.fetch_add(1, Ordering::Relaxed));
+                if let Err(error) = build_window(&handle, &label, WebviewUrl::External(url), true) {
+                    eprintln!("Не удалось открыть окно Блокнота: {error}");
+                }
+            });
         }
-        let rgb = u32::from_str_radix(hex, 16).ok()?;
-        Some(((rgb & 0xff) << 16) | (rgb & 0xff00) | (rgb >> 16))
-    }
-
-    let (background, foreground) = if path == "/default" {
-        (u32::MAX, u32::MAX)
-    } else {
-        let Some((a, b)) = path.strip_prefix('/').and_then(|p| p.split_once('/')) else { return };
-        let (Some(a), Some(b)) = (color_ref(a), color_ref(b)) else { return };
-        (a, b)
-    };
-    let Some(window) = app.get_webview_window("main") else { return };
-    let Ok(hwnd) = window.hwnd() else { return };
-    const DWMWA_CAPTION_COLOR: u32 = 35;
-    const DWMWA_TEXT_COLOR: u32 = 36;
-    for (attribute, color) in [(DWMWA_CAPTION_COLOR, background), (DWMWA_TEXT_COLOR, foreground)] {
-        // Старые версии Windows оставляют системные цвета, если атрибут недоступен.
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd.0 as *mut c_void,
-                attribute,
-                (&color as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
+        "/drag" => { let _ = window.start_dragging(); }
+        "/minimize" => { let _ = window.minimize(); }
+        "/maximize" => {
+            let _ = match window.is_maximized() {
+                Ok(true) => window.unmaximize(),
+                Ok(false) => window.maximize(),
+                Err(_) => return,
+            };
+            report_maximized(&window);
         }
+        "/close" => { let _ = window.close(); }
+        "/status" => report_maximized(&window),
+        _ => {}
     }
+}
+
+fn build_window(
+    app: &AppHandle,
+    label: &str,
+    start: WebviewUrl,
+    visible: bool,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let handle = app.clone();
+    let navigation_label = label.to_owned();
+    #[cfg(windows)]
+    let script = format!("{LINK_SCRIPT}\n{}", include_str!("titlebar.js"));
+    #[cfg(not(windows))]
+    let script = LINK_SCRIPT;
+    WebviewWindowBuilder::new(app, label, start)
+        .title("Bloknot")
+        .decorations(!cfg!(windows))
+        .inner_size(1200.0, 820.0)
+        .min_inner_size(420.0, 320.0)
+        .visible(visible)
+        .initialization_script(script)
+        // Перетаскивание файлов и текста обрабатывает сам Блокнот.
+        .disable_drag_drop_handler()
+        .on_navigation(move |url| allow_navigation(&handle, &navigation_label, url))
+        .build()
 }
 
 /// Сравнивает версию на сервере с той, о которой уже сообщали; при новой — системное уведомление.
@@ -471,27 +495,18 @@ fn main() {
             app.manage(AppState {
                 config: Mutex::new(config),
             });
-            let handle = app.handle().clone();
-            #[cfg(windows)]
-            let script = format!("{LINK_SCRIPT}\n{}", include_str!("window-theme.js"));
-            #[cfg(not(windows))]
-            let script = LINK_SCRIPT;
-            WebviewWindowBuilder::new(app, "main", start)
-                .title("Bloknot")
-                .inner_size(1200.0, 820.0)
-                .min_inner_size(420.0, 320.0)
-                .visible(!hidden)
-                .initialization_script(script)
-                // перетаскивание файлов и текста обрабатывает сам Блокнот (как в браузере):
-                // без этого окно перехватывает файлы, и картинку из папки нельзя бросить на страницу
-                .disable_drag_drop_handler()
-                .on_navigation(move |url| allow_navigation(&handle, url))
-                .build()?;
+            build_window(app.handle(), "main", start, !hidden)?;
             build_tray(app)?;
             start_update_checks(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if matches!(event, WindowEvent::Resized(_)) {
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    report_maximized(&webview);
+                }
+            }
             // крестик прячет окно в трей: Блокнот продолжает следить за обновлениями
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {

@@ -15,7 +15,7 @@
       .bar { display: flex; height: 100%; align-items: stretch; user-select: none; }
       button { font: inherit; color: inherit; border: 0; background: transparent;
         padding: 0 10px; height: 100%; cursor: default; }
-      button:hover, button[aria-expanded=true] { background: var(--hover, #8882); }
+      button:hover, button[aria-expanded=true], :host([data-maximize-hover]) .maximize { background: var(--hover, #8882); }
       button:focus-visible { outline: 2px solid var(--accent, #2383e2); outline-offset: -2px; }
       .drag { flex: 1; }
       .window { width: 46px; padding: 0; flex: none; display: grid; place-items: center; }
@@ -61,7 +61,9 @@
     const drag = document.createElement('div');
     drag.className = 'drag';
     drag.addEventListener('mousedown', (event) => {
-      if (event.button === 0) command(event.detail === 2 ? 'maximize' : 'drag');
+      if (event.button !== 0) return;
+      event.preventDefault();
+      command(event.detail === 2 ? 'maximize' : 'drag');
     });
     bar.append(drag);
     const glyph = (path) => `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="${path}"/></svg>`;

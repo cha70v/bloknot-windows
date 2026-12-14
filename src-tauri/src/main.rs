@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+#[cfg(windows)]
+use tauri::Listener;
+#[cfg(windows)]
+use tauri_plugin_frame::WebviewWindowExt;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -247,7 +251,11 @@ fn window_command(app: &AppHandle, label: &str, action: &str) {
                 }
             });
         }
-        "/drag" => { let _ = window.start_dragging(); }
+        "/drag" => {
+            let _ = app.run_on_main_thread(move || {
+                let _ = window.start_dragging();
+            });
+        }
         "/minimize" => { let _ = window.minimize(); }
         "/maximize" => {
             let _ = match window.is_maximized() {
@@ -275,7 +283,7 @@ fn build_window(
     let script = format!("{LINK_SCRIPT}\n{}", include_str!("titlebar.js"));
     #[cfg(not(windows))]
     let script = LINK_SCRIPT;
-    WebviewWindowBuilder::new(app, label, start)
+    let window = WebviewWindowBuilder::new(app, label, start)
         .title("Bloknot")
         .decorations(!cfg!(windows))
         .inner_size(1200.0, 820.0)
@@ -285,7 +293,38 @@ fn build_window(
         // Перетаскивание файлов и текста обрабатывает сам Блокнот.
         .disable_drag_drop_handler()
         .on_navigation(move |url| allow_navigation(&handle, &navigation_label, url))
-        .build()
+        .build()?;
+    #[cfg(windows)]
+    install_caption_controls(&window);
+    Ok(window)
+}
+
+#[cfg(windows)]
+fn install_caption_controls(window: &tauri::WebviewWindow) {
+    let handle = window.app_handle().clone();
+    let label = window.label().to_owned();
+    window.listen("tauri-frame://snap/click", move |_| {
+        let app = handle.clone();
+        let label = label.clone();
+        let _ = handle.run_on_main_thread(move || window_command(&app, &label, "/maximize"));
+    });
+    for (event, hovered) in [
+        ("tauri-frame://snap/mouseenter", true),
+        ("tauri-frame://snap/mouseleave", false),
+    ] {
+        let handle = window.app_handle().clone();
+        let label = window.label().to_owned();
+        window.listen(event, move |_| {
+            if let Some(window) = handle.get_webview_window(&label) {
+                let _ = window.eval(format!(
+                    "document.getElementById('bloknot-desktop-titlebar')?.toggleAttribute('data-maximize-hover', {hovered})"
+                ));
+            }
+        });
+    }
+    if let Err(error) = window.create_overlay_titlebar() {
+        eprintln!("Не удалось подключить меню размещения окон: {error}");
+    }
 }
 
 /// Сравнивает версию на сервере с той, о которой уже сообщали; при новой — системное уведомление.
@@ -472,7 +511,10 @@ fn on_run_event(_app: &AppHandle, _event: tauri::RunEvent) {}
 fn main() {
     // автозапуск при входе в систему: сразу в трей, без окна
     let hidden = std::env::args().any(|a| a == "--hidden");
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_frame::init());
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
         }))

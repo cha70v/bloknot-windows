@@ -4,7 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(windows)]
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(windows)]
@@ -223,12 +225,48 @@ fn allow_navigation(app: &AppHandle, _label: &str, url: &Url) -> bool {
 }
 
 #[cfg(windows)]
-fn report_maximized(window: &tauri::WebviewWindow) {
-    if let Ok(maximized) = window.is_maximized() {
-        let _ = window.eval(format!(
-            "window.dispatchEvent(new CustomEvent('tetrad:window-maximized', {{detail: {maximized}}}))"
-        ));
-    }
+fn report_maximized(window: &tauri::WebviewWindow, maximized: bool) {
+    let _ = window.eval(format!(
+        "window.dispatchEvent(new CustomEvent('tetrad:window-maximized', {{detail: {maximized}}}))"
+    ));
+}
+
+#[cfg(windows)]
+fn after_window_callback(window: &tauri::WebviewWindow, action: impl FnOnce() + Send + 'static) {
+    let window = window.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = window.run_on_main_thread(action);
+    });
+}
+
+#[cfg(windows)]
+fn track_maximized(window: &tauri::WebviewWindow) {
+    let handle = window.app_handle().clone();
+    let label = window.label().to_owned();
+    let queued = Arc::new(AtomicBool::new(false));
+    let previous = Arc::new(AtomicBool::new(false));
+    window.on_window_event(move |event| {
+        if !matches!(event, WindowEvent::Resized(_)) || queued.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let queued = Arc::clone(&queued);
+        let previous = Arc::clone(&previous);
+        let handle = handle.clone();
+        let label = label.clone();
+        tauri::async_runtime::spawn(async move {
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                queued.store(false, Ordering::Relaxed);
+                if let Some(window) = app.get_webview_window(&label) {
+                    if let Ok(maximized) = window.is_maximized() {
+                        if previous.swap(maximized, Ordering::Relaxed) != maximized {
+                            report_maximized(&window, maximized);
+                        }
+                    }
+                }
+            });
+        });
+    });
 }
 
 #[cfg(windows)]
@@ -258,15 +296,24 @@ fn window_command(app: &AppHandle, label: &str, action: &str) {
         }
         "/minimize" => { let _ = window.minimize(); }
         "/maximize" => {
-            let _ = match window.is_maximized() {
-                Ok(true) => window.unmaximize(),
-                Ok(false) => window.maximize(),
-                Err(_) => return,
-            };
-            report_maximized(&window);
+            let target = window.clone();
+            after_window_callback(&window, move || {
+                let _ = match target.is_maximized() {
+                    Ok(true) => target.unmaximize(),
+                    Ok(false) => target.maximize(),
+                    Err(_) => return,
+                };
+            });
         }
         "/close" => { let _ = window.close(); }
-        "/status" => report_maximized(&window),
+        "/status" => {
+            let target = window.clone();
+            after_window_callback(&window, move || {
+                if let Ok(maximized) = target.is_maximized() {
+                    report_maximized(&target, maximized);
+                }
+            });
+        }
         _ => {}
     }
 }
@@ -304,6 +351,7 @@ fn build_window(
         .build()?;
     #[cfg(windows)]
     {
+        track_maximized(&window);
         install_caption_controls(&window);
         let target_window = window.clone();
         window.with_webview(move |webview| {
@@ -579,12 +627,6 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            #[cfg(windows)]
-            if matches!(event, WindowEvent::Resized(_)) {
-                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
-                    report_maximized(&webview);
-                }
-            }
             // крестик прячет окно в трей: Блокнот продолжает следить за обновлениями
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {

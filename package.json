@@ -1,7 +1,7 @@
 {
   "name": "bloknot-desktop",
   "private": true,
-  "version": "1.0.12",
+  "version": "1.0.13",
   "description": "Bloknot — Блокнот для Windows и macOS",
   "scripts": {
     "tauri": "tauri"

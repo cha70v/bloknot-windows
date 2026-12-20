@@ -77,7 +77,9 @@
     const maximize = control('Развернуть', 'maximize', 'M1.5 1.5h9v9h-9z');
     control('Закрыть', 'close', 'M1 1l10 10M11 1L1 11');
     window.addEventListener('tetrad:window-maximized', ({ detail }) => {
-      maximize.title = detail ? 'Восстановить' : 'Развернуть';
+      const label = detail ? 'Восстановить' : 'Развернуть';
+      if (maximize.title === label) return;
+      maximize.title = label;
       maximize.setAttribute('aria-label', maximize.title);
       maximize.innerHTML = glyph(detail ? 'M4 1.5h6.5V8M1.5 4h6.5v6.5H1.5z' : 'M1.5 1.5h9v9h-9z');
     });
